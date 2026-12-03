@@ -64,17 +64,20 @@ jobs:
           SWR_ORG: ${{ secrets.SWR_ORG }}
         run: |
           FULL_IMAGE="${SWR_REGISTRY}/${SWR_ORG}/${IMAGE_NAME}:${{ steps.meta.outputs.tag }}"
+          trap 'docker rm -f mvp-smoke >/dev/null 2>&1 || true' EXIT
           docker run -d --name mvp-smoke -p 8080:8080 "$FULL_IMAGE"
           sleep 3
           echo "Checking GET /ping..."
-          curl -fsS http://127.0.0.1:8080/ping
-          echo ""
+          PING_RESP=$(curl -fsS http://127.0.0.1:8080/ping)
+          echo "PING_RESP=${PING_RESP}"
+          echo "$PING_RESP" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('status')=='Healthy', d"
           echo "Checking POST /invocations (echo mode)..."
-          curl -fsS -X POST http://127.0.0.1:8080/invocations \
+          ECHO_RESP=$(curl -fsS -X POST http://127.0.0.1:8080/invocations \
             -H "Content-Type: application/json" \
             -H "X-Hw-Agentarts-Session-Id: ci-smoke-001" \
-            -d '{"mode":"echo","message":"hello-arm64"}' | grep -q '"status":"success"'
-          docker stop mvp-smoke && docker rm mvp-smoke
+            -d '{"mode":"echo","message":"hello-arm64"}')
+          echo "ECHO_RESP=${ECHO_RESP}"
+          echo "$ECHO_RESP" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('status')=='success', d"
 
       - name: Push ARM64 image to Huawei Cloud SWR
         env:
