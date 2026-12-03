@@ -1,7 +1,11 @@
 """AgentArts 运行时标准化入口（零密钥入库：支持控制台环境变量或按请求临时传入）"""
 
+import os
+import socket
+import time
 from typing import Any, Dict, Optional
 
+import requests
 from agentarts.sdk import AgentArtsRuntimeApp, RequestContext
 from agent import BasicAgent
 
@@ -42,6 +46,57 @@ async def handler(
             "response": f"[AgentArts Echo OK] 收到消息: {query or '(空)'}",
             "status": "success",
             "mode": "echo",
+            "session_id": session_id,
+        }
+
+    if payload.get("mode") == "netcheck":
+        # 容器内部出网体检（4秒超时，快速定位 DNS / TCP 443 / 代理 / HTTPS 阻塞点）
+        targets = payload.get("targets") or [
+            ("api.modelarts-maas.com", "https://api.modelarts-maas.com/openai/v1/models"),
+            ("maas.qianwenaiapi.com", "https://maas.qianwenaiapi.com/compatible-mode/v1/models"),
+        ]
+        results = {}
+        for host, url in targets:
+            item: Dict[str, Any] = {}
+            t0 = time.time()
+            try:
+                infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+                ips = sorted({info[4][0] for info in infos})
+                item["dns_ips"] = ips
+                item["dns_ms"] = int((time.time() - t0) * 1000)
+            except Exception as exc:
+                item["dns_error"] = f"{type(exc).__name__}: {exc}"
+                results[host] = item
+                continue
+
+            t1 = time.time()
+            try:
+                sock = socket.create_connection((host, 443), timeout=4)
+                sock.close()
+                item["tcp443"] = f"ok ({int((time.time() - t1) * 1000)}ms)"
+            except Exception as exc:
+                item["tcp443_error"] = f"{type(exc).__name__}: {exc} ({int((time.time() - t1) * 1000)}ms)"
+
+            t2 = time.time()
+            try:
+                resp = requests.get(url, timeout=4)
+                item["https"] = f"HTTP {resp.status_code} ({int((time.time() - t2) * 1000)}ms)"
+            except Exception as exc:
+                item["https_error"] = f"{type(exc).__name__}: {exc} ({int((time.time() - t2) * 1000)}ms)"
+            results[host] = item
+
+        proxy_env = {
+            k: v for k, v in os.environ.items()
+            if "proxy" in k.lower() or k in ("MODEL_URL", "MODEL_NAME", "LLM_BASE_URL", "LLM_MODEL_ID")
+        }
+        return {
+            "status": "success",
+            "mode": "netcheck",
+            "has_model_api_key_env": bool(
+                os.getenv("MODEL_API_KEY") or os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
+            ),
+            "env_hints": proxy_env,
+            "checks": results,
             "session_id": session_id,
         }
 

@@ -67,7 +67,8 @@ class BasicAgent:
             base_url=self.model_url,
             api_key=resolved_key,
             temperature=0.7,
-            timeout=45,
+            timeout=20,
+            max_retries=0,
         )
         self.system_prompt = "你是一个乐于助人的 AI 助手，请简明扼要地回答问题。"
         self.graph = self._build_graph()
