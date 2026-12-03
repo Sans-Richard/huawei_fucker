@@ -1,0 +1,88 @@
+name: Build ARM64 Chat MVP and Push to Huawei Cloud SWR
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "自定义非 latest 标签（留空默认 v1.0.<run_number>）"
+        required: false
+        default: ""
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-and-push-arm64:
+    # GitHub 免费原生 ARM64 Runner（公开仓库免费），精准匹配华为云鲲鹏运行时
+    runs-on: ubuntu-24.04-arm
+    env:
+      # 华为云 SWR 基础版不支持 OCI 格式，必须关闭 BuildKit / OCI media types
+      DOCKER_BUILDKIT: "0"
+      BUILDKIT_USE_OCI_MEDIA_TYPES: "0"
+      SWR_REGISTRY: "swr.cn-southwest-2.myhuaweicloud.com"
+      IMAGE_NAME: "agentarts-chat-mvp"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check ARM64 environment
+        run: |
+          uname -m
+          docker --version
+
+      - name: Generate non-latest image tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.image_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Image tag: ${TAG}"
+
+      - name: Login to Huawei Cloud SWR (cn-southwest-2)
+        env:
+          SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
+          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+        run: |
+          if [ -z "$SWR_USERNAME" ] || [ -z "$SWR_PASSWORD" ]; then
+            echo "ERROR: 请先在 GitHub 仓库 Settings -> Secrets -> Actions 配置 SWR_ORG, SWR_USERNAME, SWR_PASSWORD"
+            exit 1
+          fi
+          echo "$SWR_PASSWORD" | docker login -u "$SWR_USERNAME" --password-stdin "$SWR_REGISTRY"
+
+      - name: Build ARM64 Docker image (Docker v2 schema)
+        env:
+          SWR_ORG: ${{ secrets.SWR_ORG }}
+        run: |
+          FULL_IMAGE="${SWR_REGISTRY}/${SWR_ORG}/${IMAGE_NAME}:${{ steps.meta.outputs.tag }}"
+          docker build -t "$FULL_IMAGE" .
+          docker inspect --format='Architecture={{.Architecture}} OS={{.Os}}' "$FULL_IMAGE"
+
+      - name: Smoke test /ping and /invocations inside ARM64 container
+        env:
+          SWR_ORG: ${{ secrets.SWR_ORG }}
+        run: |
+          FULL_IMAGE="${SWR_REGISTRY}/${SWR_ORG}/${IMAGE_NAME}:${{ steps.meta.outputs.tag }}"
+          docker run -d --name mvp-smoke -p 8080:8080 "$FULL_IMAGE"
+          sleep 3
+          echo "Checking GET /ping..."
+          curl -fsS http://127.0.0.1:8080/ping
+          echo ""
+          echo "Checking POST /invocations (echo mode)..."
+          curl -fsS -X POST http://127.0.0.1:8080/invocations \
+            -H "Content-Type: application/json" \
+            -H "X-Hw-Agentarts-Session-Id: ci-smoke-001" \
+            -d '{"mode":"echo","message":"hello-arm64"}' | grep -q '"status":"success"'
+          docker stop mvp-smoke && docker rm mvp-smoke
+
+      - name: Push ARM64 image to Huawei Cloud SWR
+        env:
+          SWR_ORG: ${{ secrets.SWR_ORG }}
+        run: |
+          FULL_IMAGE="${SWR_REGISTRY}/${SWR_ORG}/${IMAGE_NAME}:${{ steps.meta.outputs.tag }}"
+          docker push "$FULL_IMAGE"
+          echo "================================================================"
+          echo "✅ 成功推送到华为云 SWR，请复制以下完整镜像地址去 AgentArts 托管："
+          echo "   ${FULL_IMAGE}"
+          echo "================================================================"

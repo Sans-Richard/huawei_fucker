@@ -1,0 +1,13 @@
+# LangGraph & LangChain 核心依赖
+langgraph>=0.2.0
+langchain>=0.3.0
+langchain-core>=0.3.0
+langchain-openai>=0.1.0
+openai>=1.0.0
+
+# 工具依赖
+python-dotenv>=1.0.0
+requests>=2.31.0
+
+# 华为云 AgentArts 官方运行时 SDK
+agentarts-sdk
